@@ -25,11 +25,6 @@ spring:
             allowedHeaders: "*"
             allowCredentials: true
             maxAge: 3600
-  data:
-    redis:
-      host: ${REDIS_HOST:localhost}
-      port: ${REDIS_PORT:6379}
-      password: ${REDIS_PASSWORD:}
   security:
     oauth2:
       resourceserver:
@@ -53,4 +48,13 @@ logging:
     com.privybot.gateway: DEBUG
     org.springframework.cloud.gateway: DEBUG
     org.springframework.security: DEBUG
+
+infinispan:
+  host: ${INFINISPAN_HOST:localhost}
+  port: ${INFINISPAN_PORT:11222}
+  username: ${INFINISPAN_USERNAME:admin}
+  password: ${INFINISPAN_PASSWORD:changeme}
+  cache-name: ${INFINISPAN_CACHE:rate-limit}
+  cache-template: ${INFINISPAN_CACHE_TEMPLATE:org.infinispan.DIST_SYNC}
+  sasl-mechanism: ${INFINISPAN_SASL:PLAIN}
 

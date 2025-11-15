@@ -1,10 +1,9 @@
 package ca.quarksys.gateway.config;
 
-import org.springframework.beans.factory.annotation.Autowired;
+import ca.quarksys.gateway.ratelimiter.InfinispanRateLimiter;
 import org.springframework.cloud.gateway.filter.GatewayFilter;
 import org.springframework.cloud.gateway.filter.factory.AbstractGatewayFilterFactory;
 import org.springframework.core.io.buffer.DataBuffer;
-import org.springframework.data.redis.core.ReactiveRedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.server.reactive.ServerHttpResponse;
 import org.springframework.stereotype.Component;
@@ -16,15 +15,14 @@ import java.time.Duration;
 @Component
 public class RateLimitFilter extends AbstractGatewayFilterFactory<RateLimitFilter.Config> {
 
-    @Autowired
-    private ReactiveRedisTemplate<String, String> redisTemplate;
-
+    private final InfinispanRateLimiter rateLimiter;
     private final int rateLimitRequests;
     private final int rateLimitWindow;
 
-    public RateLimitFilter() {
+    public RateLimitFilter(InfinispanRateLimiter rateLimiter) {
         super(Config.class);
-        // Default values, can be overridden via environment variables
+        this.rateLimiter = rateLimiter;
+
         int requests = 100;
         int window = 60;
         try {
@@ -44,38 +42,46 @@ public class RateLimitFilter extends AbstractGatewayFilterFactory<RateLimitFilte
         return (exchange, chain) -> {
             String userId = exchange.getAttribute("userId");
             if (userId == null) {
-                // If no userId, allow request (shouldn't happen if JWT filter runs first)
                 return chain.filter(exchange);
             }
 
             String key = "rate_limit:" + userId;
-            return redisTemplate.opsForValue().increment(key)
-                    .flatMap(count -> {
-                        if (count == 1) {
-                            // Set expiration on first request
-                            return redisTemplate.expire(key, Duration.ofSeconds(rateLimitWindow))
-                                    .then(Mono.just(count));
+            Duration windowDuration = Duration.ofSeconds(rateLimitWindow);
+
+            return rateLimiter.checkRateLimit(key, rateLimitRequests, windowDuration)
+                    .flatMap(decision -> {
+                        if (!decision.allowed()) {
+                            return buildRateLimitExceededResponse(exchange.getResponse(), decision);
                         }
-                        return Mono.just(count);
-                    })
-                    .flatMap(count -> {
-                        if (count != null && count > rateLimitRequests) {
-                            // Rate limit exceeded
-                            ServerHttpResponse response = exchange.getResponse();
-                            response.setStatusCode(HttpStatus.TOO_MANY_REQUESTS);
-                            response.getHeaders().add("Content-Type", "application/json");
-                            byte[] errorBytes = "{\"error\": \"Rate limit exceeded\"}".getBytes(StandardCharsets.UTF_8);
-                            DataBuffer buffer = response.bufferFactory().wrap(errorBytes);
-                            return response.writeWith(Mono.just(buffer));
-                        }
-                        // Continue with the request
+
+                        addRateLimitHeaders(exchange.getResponse(), decision);
                         return chain.filter(exchange);
                     })
-                    .onErrorResume(e -> {
-                        // If Redis is unavailable, allow request (fail open)
-                        return chain.filter(exchange);
-                    });
+                    .onErrorResume(e -> chain.filter(exchange));
         };
+    }
+
+    private void addRateLimitHeaders(ServerHttpResponse response, InfinispanRateLimiter.RateLimitDecision decision) {
+        response.getHeaders().set("X-RateLimit-Limit", String.valueOf(rateLimitRequests));
+        int remaining = Math.max(rateLimitRequests - decision.requestCount(), 0);
+        response.getHeaders().set("X-RateLimit-Remaining", String.valueOf(remaining));
+        response.getHeaders().set("X-RateLimit-Reset",
+                String.valueOf(decision.windowResetEpochMillis() / 1000));
+    }
+
+    private Mono<Void> buildRateLimitExceededResponse(ServerHttpResponse response,
+                                                      InfinispanRateLimiter.RateLimitDecision decision) {
+        response.setStatusCode(HttpStatus.TOO_MANY_REQUESTS);
+        response.getHeaders().set("Content-Type", "application/json");
+        addRateLimitHeaders(response, decision);
+
+        long retryAfterSeconds = Math.max(1,
+                (decision.windowResetEpochMillis() - System.currentTimeMillis()) / 1000);
+        response.getHeaders().set("Retry-After", String.valueOf(retryAfterSeconds));
+
+        byte[] errorBytes = "{\"error\": \"Rate limit exceeded\"}".getBytes(StandardCharsets.UTF_8);
+        DataBuffer buffer = response.bufferFactory().wrap(errorBytes);
+        return response.writeWith(Mono.just(buffer));
     }
 
     public static class Config {

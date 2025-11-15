@@ -31,10 +31,10 @@ dependencies {
 
     // Spring Cloud Gateway
     implementation 'org.springframework.cloud:spring-cloud-starter-gateway'
-    
-    // Spring Data Redis Reactive for rate limiting
-    implementation 'org.springframework.boot:spring-boot-starter-data-redis-reactive'
-    
+
+    // Infinispan Hot Rod client for rate limiting
+    implementation 'org.infinispan:infinispan-client-hotrod:14.0.24.Final'
+
     // JWT support
     implementation 'org.springframework.boot:spring-boot-starter-oauth2-resource-server'
     
